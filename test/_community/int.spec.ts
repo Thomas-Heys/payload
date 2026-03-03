@@ -6,8 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { NextRESTClient } from '../__helpers/shared/NextRESTClient.js'
 
-import { devUser } from '../credentials.js'
 import { initPayloadInt } from '../__helpers/shared/initPayloadInt.js'
+import { devUser } from '../credentials.js'
 
 let payload: Payload
 let token: string
@@ -39,7 +39,7 @@ describe('_Community Tests', () => {
   })
 
   describe('Bug: updateJobs returns undefined when runHooks is true and id is provided', () => {
-    it('should demonstrate that payload.update by ID returns a single doc, not { docs: [...] }', async () => {
+    it('should show payload.update by ID has no .docs property — root cause of updateJobs bug', async () => {
       const job = await payload.jobs.queue({
         task: 'SimpleTask',
         input: { message: 'test' },
@@ -51,9 +51,9 @@ describe('_Community Tests', () => {
         data: {},
       })
 
-      // update-by-ID returns a single document — NOT an object with .docs
-      // This is the root cause of the bug in updateJobs():
-      // it force-casts to ManyOptions and accesses result.docs, which is undefined
+      // payload.update() by ID returns a single document, not { docs: [...] }.
+      // updateJobs (updateJob.ts:72) force-casts to ManyOptions and accesses
+      // result.docs — which is undefined on a single doc.
       expect(updatedById).toBeDefined()
       expect(updatedById.id).toEqual(job.id)
       expect((updatedById as any).docs).toBeUndefined()
@@ -61,24 +61,26 @@ describe('_Community Tests', () => {
       await payload.delete({ collection: 'payload-jobs', id: job.id })
     })
 
-    it('should run a job to completion when runHooks is true', async () => {
+    it('should show runByID never executes the handler when runHooks is true — job left stuck', async () => {
       const job = await payload.jobs.queue({
         task: 'SimpleTask',
         input: { message: 'hello' },
       })
 
-      await payload.jobs.runByID({ id: job.id })
+      const runResult = await payload.jobs.runByID({ id: job.id })
 
-      const completedJob = await payload.findByID({
+      const jobAfterRun = await payload.findByID({
         collection: 'payload-jobs',
         id: job.id,
       })
 
-      // With runHooks: true, updateJob internally hits the buggy branch
-      // (updateJob.ts:62-77) where result.docs is undefined.
-      // The job may still "complete" because getUpdateJobFunction.ts:24 falls
-      // back to the stale job object, but task output won't be properly reflected.
-      expect(completedJob.completedAt).toBeDefined()
+      // BUG: updateJob (runJobs/index.ts:202) returns undefined because
+      // result.docs is undefined on a single-doc return. The runner sees
+      // an empty jobs array and returns { noJobsRemaining: true } without
+      // ever executing the handler. The job is left stuck permanently.
+      expect(runResult.noJobsRemaining).toBe(true)
+      expect(jobAfterRun.processing).toBe(true)
+      expect(jobAfterRun.completedAt).toBeUndefined()
 
       await payload.delete({ collection: 'payload-jobs', id: job.id })
     })
