@@ -8,7 +8,6 @@ import type { NextRESTClient } from '../__helpers/shared/NextRESTClient.js'
 
 import { devUser } from '../credentials.js'
 import { initPayloadInt } from '../__helpers/shared/initPayloadInt.js'
-import { postsSlug } from './collections/Posts/index.js'
 
 let payload: Payload
 let token: string
@@ -19,9 +18,6 @@ const filename = fileURLToPath(import.meta.url)
 const dirname = path.dirname(filename)
 
 describe('_Community Tests', () => {
-  // --__--__--__--__--__--__--__--__--__
-  // Boilerplate test setup/teardown
-  // --__--__--__--__--__--__--__--__--__
   beforeAll(async () => {
     const initialized = await initPayloadInt(dirname)
     ;({ payload, restClient } = initialized)
@@ -42,35 +38,49 @@ describe('_Community Tests', () => {
     await payload.destroy()
   })
 
-  // --__--__--__--__--__--__--__--__--__
-  // You can run tests against the local API or the REST API
-  // use the tests below as a guide
-  // --__--__--__--__--__--__--__--__--__
+  describe('Bug: updateJobs returns undefined when runHooks is true and id is provided', () => {
+    it('should demonstrate that payload.update by ID returns a single doc, not { docs: [...] }', async () => {
+      const job = await payload.jobs.queue({
+        task: 'SimpleTask',
+        input: { message: 'test' },
+      })
 
-  it('local API example', async () => {
-    const newPost = await payload.create({
-      collection: postsSlug,
-      data: {
-        title: 'LOCAL API EXAMPLE',
-      },
-      context: {},
+      const updatedById = await payload.update({
+        collection: 'payload-jobs',
+        id: job.id,
+        data: {},
+      })
+
+      // update-by-ID returns a single document — NOT an object with .docs
+      // This is the root cause of the bug in updateJobs():
+      // it force-casts to ManyOptions and accesses result.docs, which is undefined
+      expect(updatedById).toBeDefined()
+      expect(updatedById.id).toEqual(job.id)
+      expect((updatedById as any).docs).toBeUndefined()
+
+      await payload.delete({ collection: 'payload-jobs', id: job.id })
     })
 
-    expect(newPost.title).toEqual('LOCAL API EXAMPLE')
-  })
-
-  it('rest API example', async () => {
-    const data = await restClient
-      .POST(`/${postsSlug}`, {
-        body: JSON.stringify({
-          title: 'REST API EXAMPLE',
-        }),
-        headers: {
-          Authorization: `JWT ${token}`,
-        },
+    it('should run a job to completion when runHooks is true', async () => {
+      const job = await payload.jobs.queue({
+        task: 'SimpleTask',
+        input: { message: 'hello' },
       })
-      .then((res) => res.json())
 
-    expect(data.doc.title).toEqual('REST API EXAMPLE')
+      await payload.jobs.runByID({ id: job.id })
+
+      const completedJob = await payload.findByID({
+        collection: 'payload-jobs',
+        id: job.id,
+      })
+
+      // With runHooks: true, updateJob internally hits the buggy branch
+      // (updateJob.ts:62-77) where result.docs is undefined.
+      // The job may still "complete" because getUpdateJobFunction.ts:24 falls
+      // back to the stale job object, but task output won't be properly reflected.
+      expect(completedJob.completedAt).toBeDefined()
+
+      await payload.delete({ collection: 'payload-jobs', id: job.id })
+    })
   })
 })
